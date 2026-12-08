@@ -1,0 +1,145 @@
+#!/bin/bash
+
+# Set clock for recording script runtime
+SECONDS=1
+
+# Function to log messages
+log() {
+    local timestamp=$(date "+%Y-%m-%d %H:%M:%S")
+    echo -e "[$timestamp] $1" | tee -a $log_file
+}
+
+# Function to log errors (stderr is redirected to the error log below)
+n_errors=0
+error() {
+    local timestamp=$(date "+%Y-%m-%d %H:%M:%S")
+    echo -e "[$timestamp] ERROR: $1" >> $log_file
+    echo -e "[$timestamp] ERROR: $1" >&2
+    n_errors=$((n_errors + 1))
+}
+
+# Function to log an error and stop the pipeline
+die() {
+    error "$1"
+    log "Pipeline aborted. See $error_log for details."
+    exit 1
+}
+
+input_dir=$(readlink -f "./fastq_data")
+output_dir=$(readlink -f "./metabotu_output")
+threads=20
+max_ram=64
+db_dir=$(readlink -f "./db")
+
+while getopts "i:o:t:r:d:h" opt; do
+  case $opt in
+    i) input_dir="$OPTARG" ;;
+    o) output_dir="$OPTARG" ;;
+    t) threads="$OPTARG" ;;
+    r) max_ram="$OPTARG" ;;
+    d) db_dir="$OPTARG" ;;
+    h) echo -e "\nUsage - metabotu [OPTIONS]\n \
+                \nOptions: \
+                \n\t -i\t directory containing input files (default: ./fastq_data)\
+                \n\t -o\t directory in which to save results (will be created if it doesn't exist). (default: ./metabotu_output)\
+                \n\t -t\t number of threads to use (default: 20)\
+                \n\t -r\t maximum RAM usage in GB (default: 64)\
+                \n\t -d\t path to database directory (default: ./db)\
+                \n\t -h\t display this help message and exit\n\n\
+                " && exit 0 ;;
+    \?) echo "Invalid option. use -h flag for usage info" >&2 && exit 1 ;;
+  esac
+done
+
+# create output directory and log file
+mkdir -p $output_dir
+touch $output_dir/metabotu.log
+log_file=$(readlink -f "$output_dir/metabotu.log")
+touch $output_dir/metabotu_error.log
+error_log=$(readlink -f "$output_dir/metabotu_error.log")
+
+# send all stderr (from this script and the tools it calls) to the error log as well as the terminal
+exec 2> >(tee -a "$error_log" >&2)
+echo -e "\n===== metabotu run started $(date "+%Y-%m-%d %H:%M:%S") =====" >> "$error_log"
+
+# log any command that fails, with its line number
+set -E
+trap 'rc=$?; error "Command failed (exit code $rc) at line $LINENO: $BASH_COMMAND"' ERR
+
+# log command line arguments
+log "Run parameters:\
+\n\tInput directory: $(readlink -f $input_dir)\
+\n\tOutput directory: $(readlink -f $output_dir)\
+\n\tThreads: $threads\
+\n\tMaximum RAM allowance: $max_ram GB\
+\n\tDatabase directory: $(readlink -f $db_dir)"
+
+# check inputs before starting
+[ -d "$input_dir" ] || die "Input directory not found: $input_dir"
+[ -d "$db_dir" ] || die "Database directory not found: $db_dir"
+command -v metabuli > /dev/null || die "metabuli not found in PATH"
+command -v create_otu_table.r > /dev/null || die "create_otu_table.r not found in PATH"
+
+n_files=$(ls $input_dir/* | wc -l)
+[ "$n_files" -gt 0 ] || die "No files found in input directory: $input_dir"
+
+log "$n_files files found in input directory"
+
+COUNTER=1
+for file in $input_dir/*; do \
+    log "classifying $(basename $file) ($COUNTER/$n_files)" ;
+    metabuli classify --seq-mode 3 $file $db_dir $output_dir $(basename $file | cut -d. -f1) \
+    --max-ram $max_ram \
+    --threads $threads \
+    --lineage 1 \
+    --min-score 0.008 \
+    || error "metabuli classification failed for $(basename $file)" ;
+    let COUNTER++;
+done
+
+log "Read classification complete"
+
+echo -e "sample,num_reads,%_of_reads_classified_at_species_or_below,%_of_reads_classified_at_genus_or_below,%_of_reads_classified_at_family_or_below,%_unclassified_reads" > $output_dir/classification_summary.csv
+for file in $output_dir/*report.tsv; do \
+    numreads=$(awk -F'\t' 'NR>1 {n += $3} END {print n}' $file); \
+    spec=$(awk -F'\t' '$4 == "species" {s += $1} END {print s}' $file); \
+    gen=$(awk -F'\t' '$4 == "genus" {g += $1} END {print g}' $file); \
+    fam=$(awk -F'\t' '$4 == "family" {f += $1} END {print f}' $file); \
+    unc=$(awk -F'\t' '$6 == "unclassified" {print $1}' $file); \
+    echo -e "$(basename $file _report.tsv),$numreads,$spec,$gen,$fam,$unc" >> $output_dir/classification_summary.csv; done
+
+numreads_tot=$(awk -F',' 'NR>1 {nt += $2} END {print nt}' $output_dir/classification_summary.csv)
+spec_tot=$(awk -F',' -v nr="$numreads_tot" 'NR>1 {ns += $2*$3} END {print ns/nr}' $output_dir/classification_summary.csv) 
+gen_tot=$(awk -F',' -v nr="$numreads_tot" 'NR>1 {ng += $2*$4} END {print ng/nr}' $output_dir/classification_summary.csv) 
+fam_tot=$(awk -F',' -v nr="$numreads_tot" 'NR>1 {nf += $2*$5} END {print nf/nr}' $output_dir/classification_summary.csv) 
+unc_tot=$(awk -F',' -v nr="$numreads_tot" 'NR>1 {nu += $2*$6} END {print nu/nr}' $output_dir/classification_summary.csv) 
+
+echo -e "Total,$numreads_tot,$spec_tot,$gen_tot,$fam_tot,$unc_tot" >> $output_dir/classification_summary.csv
+
+echo -e "sample,rank,lineage" > $output_dir/all_classifications.csv
+
+for file in $output_dir/*classifications.tsv; do \
+    awk -v sample="$(basename $file _classifications.tsv | cut -d. -f1)" -F'\t' 'NR>1 {print sample","$7","$8}' $file >> $output_dir/all_classifications.csv;
+done
+
+create_otu_table.r -i $output_dir/all_classifications.csv -o $output_dir \
+    || die "create_otu_table.r failed"
+
+mkdir -p $output_dir/metabuli_classifications
+mkdir -p $output_dir/metabuli_reports
+mkdir -p $output_dir/krona
+
+mv $output_dir/*_classifications.tsv $output_dir/metabuli_classifications/
+mv $output_dir/*_report*.tsv $output_dir/metabuli_reports/
+mv $output_dir/*krona*.html $output_dir/krona/
+
+
+# print runtime of pipeline
+elapsed_s=$SECONDS
+elapsed_h=$((elapsed_s / 3600))
+elapsed_m=$(($((elapsed_s / 60)) - $((elapsed_h * 60))))
+if [ "$n_errors" -gt 0 ]; then
+    log "Pipeline finished with $n_errors error(s). See $error_log for details. (Elapsed time: "$elapsed_h"h "$elapsed_m"m)"
+else
+    log "Pipeline finished successfully! (Elapsed time: "$elapsed_h"h "$elapsed_m"m)"
+fi
