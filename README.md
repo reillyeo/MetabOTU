@@ -14,7 +14,7 @@ MetabOTU classifies metagenomic sequencing reads with [Metabuli](https://github.
 Clone the repository and put both scripts on your `PATH`, because `metabotu` calls `create_otu_table.r` by name:
 
 ```bash
-git clone <repo-url> MetabOTU
+git clone https://github.com/reillyeo/MetabOTU MetabOTU
 cd MetabOTU
 chmod +x metabotu create_otu_table.r
 export PATH="$PWD:$PATH"   # add this line to ~/.bashrc to make it permanent
@@ -33,6 +33,8 @@ metabotu [OPTIONS]
 | `-t` | Number of threads | `20` |
 | `-r` | Maximum RAM to use, in GB | `64` |
 | `-d` | Path to the Metabuli database directory | `./db` |
+| `-s` | Metabuli sequencing mode (`--seq-mode`): `1` for single-end short reads, `3` for long reads | `3` |
+| `-m` | Metabuli minimum classification score (`--min-score`) | `0.008` |
 | `-h` | Show the help message and exit | |
 
 Example:
@@ -45,7 +47,7 @@ metabotu -i reads/ -o results/ -d /data/metabuli_db/gtdb -t 32 -r 128
 
 - Put one read file per sample in the input directory (FASTQ or FASTA, compressed with gzip or not). Every file in the directory is processed.
 - The sample name is the file name up to the first dot: `sample01.fastq.gz` becomes `sample01`. Give each sample a file name that is unique before the first dot.
-- Reads are classified with `--seq-mode 3`, Metabuli's mode for long reads (Nanopore or PacBio).
+- By default, reads are classified with `--seq-mode 3`, Metabuli's mode for long reads (Nanopore or PacBio). Use `-s 1` for single-end short reads.
 
 ## Output
 

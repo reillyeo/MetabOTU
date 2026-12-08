@@ -30,14 +30,18 @@ output_dir=$(readlink -f "./metabotu_output")
 threads=20
 max_ram=64
 db_dir=$(readlink -f "./db")
+seq_mode=3
+min_score=0.008
 
-while getopts "i:o:t:r:d:h" opt; do
+while getopts "i:o:t:r:d:s:m:h" opt; do
   case $opt in
     i) input_dir="$OPTARG" ;;
     o) output_dir="$OPTARG" ;;
     t) threads="$OPTARG" ;;
     r) max_ram="$OPTARG" ;;
     d) db_dir="$OPTARG" ;;
+    s) seq_mode="$OPTARG" ;;
+    m) min_score="$OPTARG" ;;
     h) echo -e "\nUsage - metabotu [OPTIONS]\n \
                 \nOptions: \
                 \n\t -i\t directory containing input files (default: ./fastq_data)\
@@ -45,6 +49,8 @@ while getopts "i:o:t:r:d:h" opt; do
                 \n\t -t\t number of threads to use (default: 20)\
                 \n\t -r\t maximum RAM usage in GB (default: 64)\
                 \n\t -d\t path to database directory (default: ./db)\
+                \n\t -s\t metabuli sequencing mode: 1 = single-end short reads, 3 = long reads (default: 3)\
+                \n\t -m\t metabuli minimum classification score (default: 0.008)\
                 \n\t -h\t display this help message and exit\n\n\
                 " && exit 0 ;;
     \?) echo "Invalid option. use -h flag for usage info" >&2 && exit 1 ;;
@@ -72,7 +78,9 @@ log "Run parameters:\
 \n\tOutput directory: $(readlink -f $output_dir)\
 \n\tThreads: $threads\
 \n\tMaximum RAM allowance: $max_ram GB\
-\n\tDatabase directory: $(readlink -f $db_dir)"
+\n\tDatabase directory: $(readlink -f $db_dir)\
+\n\tMetabuli sequencing mode: $seq_mode\
+\n\tMetabuli minimum score: $min_score"
 
 # check inputs before starting
 [ -d "$input_dir" ] || die "Input directory not found: $input_dir"
@@ -88,11 +96,11 @@ log "$n_files files found in input directory"
 COUNTER=1
 for file in $input_dir/*; do \
     log "classifying $(basename $file) ($COUNTER/$n_files)" ;
-    metabuli classify --seq-mode 3 $file $db_dir $output_dir $(basename $file | cut -d. -f1) \
+    metabuli classify --seq-mode $seq_mode $file $db_dir $output_dir $(basename $file | cut -d. -f1) \
     --max-ram $max_ram \
     --threads $threads \
     --lineage 1 \
-    --min-score 0.008 \
+    --min-score $min_score \
     || error "metabuli classification failed for $(basename $file)" ;
     let COUNTER++;
 done
